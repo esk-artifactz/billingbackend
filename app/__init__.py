@@ -1,0 +1,59 @@
+import os
+from pathlib import Path
+
+import psycopg2
+from dotenv import load_dotenv
+from flask import Flask, jsonify
+from psycopg2.errors import ForeignKeyViolation, UniqueViolation
+from werkzeug.exceptions import HTTPException
+
+from .db import get_connection, init_db, release_connection
+from .routes.configuration import configuration_bp
+from .routes.roles import roles_bp
+from .routes.users import users_bp
+
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
+
+
+def create_app(config=None):
+    app = Flask(__name__)
+    app.config.update(INIT_DB=True, SECRET_KEY=os.environ.get("SECRET_KEY"), JWT_EXPIRES_HOURS=12)
+    if config:
+        app.config.update(config)
+    if not app.config["SECRET_KEY"]:
+        raise RuntimeError("SECRET_KEY environment variable is not set.")
+
+    if app.config["INIT_DB"]:
+        init_db()
+
+    app.register_blueprint(configuration_bp, url_prefix="/api/configuration")
+    app.register_blueprint(users_bp, url_prefix="/api/users")
+    app.register_blueprint(roles_bp, url_prefix="/api/roles")
+
+    @app.get("/health")
+    def health():
+        try:
+            conn = get_connection()
+        except (psycopg2.Error, RuntimeError):
+            app.logger.exception("Database health check failed")
+            return {"status": "unhealthy", "db": "unavailable"}, 503
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+        finally:
+            release_connection(conn)
+        return {"status": "healthy", "db": "connected"}
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(err):
+        return jsonify(error=err.description), err.code
+
+    @app.errorhandler(UniqueViolation)
+    def handle_unique_violation(err):
+        return jsonify(error=err.diag.message_detail or "Record already exists"), 409
+
+    @app.errorhandler(ForeignKeyViolation)
+    def handle_foreign_key_violation(err):
+        return jsonify(error=err.diag.message_detail or "Referenced record does not exist"), 400
+
+    return app
