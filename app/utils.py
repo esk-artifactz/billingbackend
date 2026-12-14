@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date
 from decimal import Decimal
 
 from flask import abort, request
@@ -6,7 +6,7 @@ from flask import abort, request
 
 def serialize(row):
     return {
-        k: v.isoformat() if isinstance(v, datetime) else float(v) if isinstance(v, Decimal) else v
+        k: v.isoformat() if isinstance(v, date) else float(v) if isinstance(v, Decimal) else v
         for k, v in row.items()
     }
 
@@ -26,6 +26,25 @@ def string_field(data, field, max_len):
     if len(value) > max_len:
         abort(400, f"'{field}' must be at most {max_len} characters")
     return value
+
+
+def optional_string_field(data, field, max_len):
+    value = data.get(field)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        abort(400, f"'{field}' must be a string")
+    return string_field(data, field, max_len)
+
+
+def date_field(data, field):
+    value = data.get(field)
+    try:
+        if isinstance(value, str) and len(value) == 10:
+            return date.fromisoformat(value)
+    except ValueError:
+        pass
+    abort(400, f"'{field}' is required and must be a date in YYYY-MM-DD format")
 
 
 def bool_field(data, field, default=None):

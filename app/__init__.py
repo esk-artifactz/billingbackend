@@ -10,7 +10,9 @@ from werkzeug.exceptions import HTTPException
 from .db import get_connection, init_db, release_connection
 from .routes.configuration import configuration_bp
 from .routes.items import items_bp
+from .routes.purchases import purchases_bp
 from .routes.roles import roles_bp
+from .routes.suppliers import suppliers_bp
 from .routes.users import users_bp
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
@@ -31,6 +33,8 @@ def create_app(config=None):
     app.register_blueprint(users_bp, url_prefix="/api/users")
     app.register_blueprint(roles_bp, url_prefix="/api/roles")
     app.register_blueprint(items_bp, url_prefix="/api/items")
+    app.register_blueprint(suppliers_bp, url_prefix="/api/suppliers")
+    app.register_blueprint(purchases_bp, url_prefix="/api/purchases")
 
     @app.get("/health")
     def health():
