@@ -9,6 +9,7 @@ from werkzeug.exceptions import HTTPException
 
 from .db import get_connection, init_db, release_connection
 from .routes.configuration import configuration_bp
+from .routes.items import items_bp
 from .routes.roles import roles_bp
 from .routes.users import users_bp
 
@@ -29,6 +30,7 @@ def create_app(config=None):
     app.register_blueprint(configuration_bp, url_prefix="/api/configuration")
     app.register_blueprint(users_bp, url_prefix="/api/users")
     app.register_blueprint(roles_bp, url_prefix="/api/roles")
+    app.register_blueprint(items_bp, url_prefix="/api/items")
 
     @app.get("/health")
     def health():

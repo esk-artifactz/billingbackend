@@ -1,10 +1,14 @@
 from datetime import datetime
+from decimal import Decimal
 
 from flask import abort, request
 
 
 def serialize(row):
-    return {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()}
+    return {
+        k: v.isoformat() if isinstance(v, datetime) else float(v) if isinstance(v, Decimal) else v
+        for k, v in row.items()
+    }
 
 
 def json_body():
@@ -30,6 +34,16 @@ def bool_field(data, field, default=None):
     if not isinstance(data.get(field), bool):
         abort(400, f"'{field}' is required and must be a boolean")
     return data[field]
+
+
+def decimal_field(data, field, max_value, places, default=None):
+    if field not in data and default is not None:
+        return default
+    value = data.get(field)
+    number = Decimal(str(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if number is None or not number.is_finite() or not 0 <= number <= max_value or number.as_tuple().exponent < -places:
+        abort(400, f"'{field}' is required and must be a number between 0 and {max_value} with at most {places} decimals")
+    return number
 
 
 def _is_id(value):
