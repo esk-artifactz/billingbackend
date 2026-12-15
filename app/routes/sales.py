@@ -1,12 +1,11 @@
 from flask import Blueprint, abort
 
-from app.db import db_cursor
+from app.db import PAYMENT_MODES, db_cursor
+from app.routes.customer_transactions import add_sale, reverse_sale
 from app.stock import adjust_stock, bill_totals_sql, insert_lines, line_items, lock_items
 from app.utils import id_field, json_body, serialize
 
 sales_bp = Blueprint("sales", __name__)
-
-PAYMENT_MODES = ("Cash", "Card", "UPI")
 
 SELECT_SALE = f"""
     SELECT s.id, s.customer_id, c.name AS customer_name, s.payment_mode, s.sale_time,
@@ -25,6 +24,8 @@ def _validate():
     payment_mode = data.get("payment_mode", "Cash")
     if payment_mode not in PAYMENT_MODES:
         abort(400, f"'payment_mode' must be one of: {', '.join(PAYMENT_MODES)}")
+    if payment_mode == "Credit" and customer_id is None:
+        abort(400, "'customer_id' is required for Credit sales")
     return (customer_id, payment_mode, id_field(data, "created_by")), line_items(data, price_required=False)
 
 
@@ -68,6 +69,7 @@ def create_sale():
         insert_lines(cur, "sale_items", "sale_id", sale_id, lines)
         adjust_stock(cur, items, {i: -q for i, q, _, _ in lines}, header[2])
         row = _fetch(cur, sale_id)
+        add_sale(cur, sale_id, sum(q for _, q, _, _ in lines), row["total_amount"])
     return serialize(row), 201
 
 
@@ -82,5 +84,6 @@ def delete_sale(sale_id):
         deltas = {r["item_id"]: r["quantity"] for r in cur.fetchall()}
         if deltas:
             adjust_stock(cur, lock_items(cur, deltas), deltas, sale["created_by"])
+            reverse_sale(cur, sale_id, sum(deltas.values()), _fetch(cur, sale_id)["total_amount"])
         cur.execute("DELETE FROM sales WHERE id = %s", (sale_id,))
     return "", 204

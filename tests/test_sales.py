@@ -52,6 +52,31 @@ def test_walk_in_sale_defaults_to_cash(client, refs):
     assert res.json["payment_mode"] == "Cash"
 
 
+def test_credit_sale(client, refs):
+    body = {"customer_id": refs["customer"], "payment_mode": "Credit", "created_by": refs["user"],
+            "items": [{"item_id": refs["tea"], "quantity": 1}]}
+    res = client.post(URL, json=body)
+    assert res.status_code == 201
+    assert res.json["payment_mode"] == "Credit" and res.json["customer_name"] == "Ravi"
+
+
+def test_migrates_payment_mode_constraint(client, refs, test_schema):
+    from app.db import init_db
+
+    conn = test_schema()
+    with conn, conn.cursor() as cur:
+        cur.execute("""
+            ALTER TABLE sales DROP CONSTRAINT sales_payment_mode_check,
+                ADD CONSTRAINT sales_payment_mode_check CHECK (payment_mode IN ('Cash', 'Card', 'UPI'))
+        """)
+    conn.close()
+    init_db()
+    init_db()
+    body = {"customer_id": refs["customer"], "payment_mode": "Credit", "created_by": refs["user"],
+            "items": [{"item_id": refs["tea"], "quantity": 1}]}
+    assert client.post(URL, json=body).status_code == 201
+
+
 def test_insufficient_stock(client, refs):
     lines = [{"item_id": refs["tea"], "quantity": 1}, {"item_id": refs["sugar"], "quantity": 10.001}]
     res = client.post(URL, json={"created_by": refs["user"], "items": lines})
@@ -85,6 +110,8 @@ VALID = {"created_by": 1, "items": [LINE]}
         {"items": [LINE]},
         {**VALID, "customer_id": "x"},
         {**VALID, "payment_mode": "Cheque"},
+        {**VALID, "payment_mode": "Credit"},
+        {**VALID, "payment_mode": "Credit", "customer_id": None},
         {**VALID, "items": []},
         {**VALID, "items": [{**LINE, "quantity": 0}]},
         {**VALID, "items": [{**LINE, "unit_price": -1}]},

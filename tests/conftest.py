@@ -29,7 +29,7 @@ def cursor(monkeypatch):
     def fake_db_cursor():
         yield cur
 
-    for module in ("configuration", "users", "roles", "items", "suppliers", "purchases", "customers", "sales"):
+    for module in ("configuration", "users", "roles", "items", "suppliers", "purchases", "customers", "sales", "customer_transactions"):
         monkeypatch.setattr(f"app.routes.{module}.db_cursor", fake_db_cursor)
     return cur
 
@@ -62,5 +62,5 @@ def db(test_schema, monkeypatch):
     yield
     conn = test_schema()
     with conn, conn.cursor() as cur:
-        cur.execute("TRUNCATE sale_items, sales, customers, purchase_items, purchases, suppliers, items, user_roles, configuration, roles, users RESTART IDENTITY CASCADE")
+        cur.execute("TRUNCATE customer_transactions, sale_items, sales, customers, purchase_items, purchases, suppliers, items, user_roles, configuration, roles, users RESTART IDENTITY CASCADE")
     conn.close()

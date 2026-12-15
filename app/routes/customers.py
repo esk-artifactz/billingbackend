@@ -73,7 +73,7 @@ def delete_customer(customer_id):
             cur.execute("DELETE FROM customers WHERE id = %s RETURNING id", (customer_id,))
             deleted = cur.fetchone()
     except ForeignKeyViolation:
-        abort(409, "Customer has sales and cannot be deleted")
+        abort(409, "Customer has sales or transactions and cannot be deleted")
     if not deleted:
         abort(404, "Customer not found")
     return "", 204
