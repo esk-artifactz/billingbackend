@@ -1,7 +1,10 @@
+import re
 from datetime import date
 from decimal import Decimal
 
 from flask import abort, request
+
+GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 
 def serialize(row):
@@ -35,6 +38,13 @@ def optional_string_field(data, field, max_len):
     if not isinstance(value, str):
         abort(400, f"'{field}' must be a string")
     return string_field(data, field, max_len)
+
+
+def gstin_field(data, field="gstin"):
+    gstin = optional_string_field(data, field, 15)
+    if gstin and not GSTIN_PATTERN.match(gstin.upper()):
+        abort(400, f"'{field}' must be a valid 15-character GSTIN")
+    return gstin and gstin.upper()
 
 
 def date_field(data, field):

@@ -3,13 +3,10 @@ from decimal import Decimal
 from flask import Blueprint, abort
 
 from app.db import db_cursor
+from app.stock import GST_MAX, PRICE_MAX, STOCK_MAX
 from app.utils import bool_field, decimal_field, id_field, json_body, serialize, string_field
 
 items_bp = Blueprint("items", __name__)
-
-PRICE_MAX = Decimal("9999999999.99")
-STOCK_MAX = Decimal("999999999.999")
-GST_MAX = Decimal(100)
 
 
 def _select(source="items"):

@@ -1,13 +1,9 @@
-import re
-
 from flask import Blueprint, abort
 
 from app.db import db_cursor
-from app.utils import bool_field, id_field, json_body, optional_string_field, serialize, string_field
+from app.utils import bool_field, gstin_field, id_field, json_body, optional_string_field, serialize, string_field
 
 suppliers_bp = Blueprint("suppliers", __name__)
-
-GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 
 def _select(source="suppliers"):
@@ -20,15 +16,10 @@ def _select(source="suppliers"):
 
 def _validate(require_active):
     data = json_body()
-    gstin = optional_string_field(data, "gstin", 15)
-    if gstin:
-        gstin = gstin.upper()
-        if not GSTIN_PATTERN.match(gstin):
-            abort(400, "'gstin' must be a valid 15-character GSTIN")
     return (
         string_field(data, "name", 150),
         optional_string_field(data, "phone", 20),
-        gstin,
+        gstin_field(data),
         optional_string_field(data, "address", 300),
         bool_field(data, "active", default=None if require_active else True),
         id_field(data, "last_updated_by"),

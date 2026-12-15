@@ -1,0 +1,86 @@
+from flask import Blueprint, abort
+
+from app.db import db_cursor
+from app.stock import adjust_stock, bill_totals_sql, insert_lines, line_items, lock_items
+from app.utils import id_field, json_body, serialize
+
+sales_bp = Blueprint("sales", __name__)
+
+PAYMENT_MODES = ("Cash", "Card", "UPI")
+
+SELECT_SALE = f"""
+    SELECT s.id, s.customer_id, c.name AS customer_name, s.payment_mode, s.sale_time,
+           t.subtotal, t.gst_amount, t.subtotal + t.gst_amount AS total_amount, t.items,
+           s.created_by, u.username AS created_by_username
+    FROM sales s
+    LEFT JOIN customers c ON c.id = s.customer_id
+    JOIN users u ON u.id = s.created_by
+    {bill_totals_sql("sale_items", "sale_id", "s")}
+"""
+
+
+def _validate():
+    data = json_body()
+    customer_id = id_field(data, "customer_id") if data.get("customer_id") is not None else None
+    payment_mode = data.get("payment_mode", "Cash")
+    if payment_mode not in PAYMENT_MODES:
+        abort(400, f"'payment_mode' must be one of: {', '.join(PAYMENT_MODES)}")
+    return (customer_id, payment_mode, id_field(data, "created_by")), line_items(data, price_required=False)
+
+
+def _fetch(cur, sale_id):
+    cur.execute(f"{SELECT_SALE} WHERE s.id = %s", (sale_id,))
+    return cur.fetchone()
+
+
+@sales_bp.get("")
+def list_sales():
+    with db_cursor() as cur:
+        cur.execute(f"{SELECT_SALE} ORDER BY s.id")
+        return [serialize(r) for r in cur.fetchall()]
+
+
+@sales_bp.get("/<int:sale_id>")
+def get_sale(sale_id):
+    with db_cursor() as cur:
+        row = _fetch(cur, sale_id)
+    if not row:
+        abort(404, "Sale not found")
+    return serialize(row)
+
+
+@sales_bp.post("")
+def create_sale():
+    header, lines = _validate()
+    with db_cursor() as cur:
+        cur.execute(
+            "INSERT INTO sales (customer_id, payment_mode, created_by) VALUES (%s, %s, %s) RETURNING id", header
+        )
+        sale_id = cur.fetchone()["id"]
+        items = lock_items(cur, [line[0] for line in lines])
+        lines = [
+            (i, q, items[i]["selling_price"] if p is None else p, items[i]["gst"] if g is None else g)
+            for i, q, p, g in lines
+        ]
+        above_mrp = [items[i]["item_name"] for i, _, p, _ in lines if p > items[i]["mrp"]]
+        if above_mrp:
+            abort(400, f"'unit_price' cannot exceed MRP for: {', '.join(above_mrp)}")
+        insert_lines(cur, "sale_items", "sale_id", sale_id, lines)
+        adjust_stock(cur, items, {i: -q for i, q, _, _ in lines}, header[2])
+        row = _fetch(cur, sale_id)
+    return serialize(row), 201
+
+
+@sales_bp.delete("/<int:sale_id>")
+def delete_sale(sale_id):
+    with db_cursor() as cur:
+        cur.execute("SELECT created_by FROM sales WHERE id = %s FOR UPDATE", (sale_id,))
+        sale = cur.fetchone()
+        if not sale:
+            abort(404, "Sale not found")
+        cur.execute("SELECT item_id, quantity FROM sale_items WHERE sale_id = %s", (sale_id,))
+        deltas = {r["item_id"]: r["quantity"] for r in cur.fetchall()}
+        if deltas:
+            adjust_stock(cur, lock_items(cur, deltas), deltas, sale["created_by"])
+        cur.execute("DELETE FROM sales WHERE id = %s", (sale_id,))
+    return "", 204
