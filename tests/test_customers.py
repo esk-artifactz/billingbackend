@@ -33,8 +33,7 @@ def test_duplicate_phone(client, admin):
 
 def test_delete_with_sales_is_blocked(client, admin):
     customer = client.post(URL, json={"name": "A", "last_updated_by": admin["id"]}).json
-    unit = client.post("/api/configuration", json={"unit_name": "Piece", "unit": "pc", "last_updated_by": admin["id"]}).json
-    item = client.post("/api/items", json={"item_name": "Tea", "unit_id": unit["id"], "purchase_price": 1, "selling_price": 2,
+    item = client.post("/api/items", json={"item_name": "Tea", "purchase_price": 1, "selling_price": 2,
                                            "mrp": 2, "gst": 0, "stock": 5, "last_updated_by": admin["id"]}).json
     client.post("/api/sales", json={"customer_id": customer["id"], "created_by": admin["id"],
                                     "items": [{"item_id": item["id"], "quantity": 1}]})

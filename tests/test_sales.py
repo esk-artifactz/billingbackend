@@ -6,11 +6,10 @@ URL = "/api/sales"
 @pytest.fixture
 def refs(client, db):
     user = client.post("/api/users", json={"username": "cashier", "full_name": "Cashier", "password": "s3cret-pass"}).json
-    unit = client.post("/api/configuration", json={"unit_name": "Kilogram", "unit": "kg", "last_updated_by": user["id"]}).json
     customer = client.post("/api/customers", json={"name": "Ravi", "last_updated_by": user["id"]}).json
 
     def item(name, gst):
-        body = {"item_name": name, "unit_id": unit["id"], "purchase_price": 50, "selling_price": 90, "mrp": 100,
+        body = {"item_name": name, "purchase_price": 50, "selling_price": 90, "mrp": 100,
                 "gst": gst, "stock": 10, "last_updated_by": user["id"]}
         return client.post("/api/items", json=body).json["id"]
 

@@ -6,11 +6,10 @@ URL = "/api/purchases"
 @pytest.fixture
 def refs(client, db):
     user = client.post("/api/users", json={"username": "admin", "full_name": "Admin", "password": "s3cret-pass"}).json
-    unit = client.post("/api/configuration", json={"unit_name": "Kilogram", "unit": "kg", "last_updated_by": user["id"]}).json
     supplier = client.post("/api/suppliers", json={"name": "Assam Tea Co", "last_updated_by": user["id"]}).json
 
     def item(name, gst):
-        body = {"item_name": name, "unit_id": unit["id"], "purchase_price": 50, "selling_price": 90, "mrp": 100,
+        body = {"item_name": name, "purchase_price": 50, "selling_price": 90, "mrp": 100,
                 "gst": gst, "stock": 10, "last_updated_by": user["id"]}
         return client.post("/api/items", json=body).json["id"]
 
@@ -35,8 +34,8 @@ def test_create_and_get(client, refs):
     created = res.json
     assert created["supplier_name"] == "Assam Tea Co"
     assert created["purchase_date"] == "2026-12-01"
-    assert [(i["item_name"], i["unit"], i["quantity"], i["unit_price"], i["gst"], i["amount"]) for i in created["items"]] == [
-        ("Green Tea", "kg", 5.5, 60, 5, 330), ("Sugar", "kg", 2, 40.25, 18, 80.5)
+    assert [(i["item_name"], i["quantity"], i["unit_price"], i["gst"], i["amount"]) for i in created["items"]] == [
+        ("Green Tea", 5.5, 60, 5, 330), ("Sugar", 2, 40.25, 18, 80.5)
     ]
     assert (created["subtotal"], created["gst_amount"], created["total_amount"]) == (410.5, 30.99, 441.49)
 

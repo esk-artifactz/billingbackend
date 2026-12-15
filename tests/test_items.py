@@ -5,21 +5,17 @@ URL = "/api/items"
 
 @pytest.fixture
 def refs(client, db):
-    admin = client.post("/api/users", json={"username": "admin", "full_name": "Admin", "password": "s3cret-pass"}).json
-    unit = client.post("/api/configuration", json={"unit_name": "Kilogram", "unit": "kg", "last_updated_by": admin["id"]}).json
-    return admin["id"], unit["id"]
+    return client.post("/api/users", json={"username": "admin", "full_name": "Admin", "password": "s3cret-pass"}).json["id"]
 
 
 def _item(refs, **overrides):
-    user_id, unit_id = refs
     body = {
         "item_name": " Green Tea ",
-        "unit_id": unit_id,
         "purchase_price": 80,
         "selling_price": 99.5,
         "mrp": 120,
         "gst": 5,
-        "last_updated_by": user_id,
+        "last_updated_by": refs,
     }
     return {**body, **overrides}
 
@@ -29,7 +25,7 @@ def test_crud(client, refs):
     assert res.status_code == 201
     created = res.json
     assert created["item_name"] == "Green Tea"
-    assert created["unit_id"] == refs[1] and created["unit"] == "kg"
+    assert "unit_id" not in created and "unit" not in created
     assert (created["purchase_price"], created["selling_price"], created["mrp"], created["gst"]) == (80, 99.5, 120, 5)
     assert created["stock"] == 0
     assert created["active"] is True
@@ -59,14 +55,13 @@ def test_duplicate_name(client, refs):
     assert "(item_name)" in res.json["error"]
 
 
-@pytest.mark.parametrize("field, table", [("unit_id", "configuration"), ("last_updated_by", "users")])
-def test_unknown_reference(client, refs, field, table):
-    res = client.post(URL, json=_item(refs, **{field: 999}))
+def test_unknown_user(client, refs):
+    res = client.post(URL, json=_item(refs, last_updated_by=999))
     assert res.status_code == 400
-    assert table in res.json["error"]
+    assert "users" in res.json["error"]
 
 
-VALID = {"item_name": "A", "unit_id": 1, "purchase_price": 1, "selling_price": 1, "mrp": 1, "gst": 0, "last_updated_by": 1}
+VALID = {"item_name": "A", "purchase_price": 1, "selling_price": 1, "mrp": 1, "gst": 0, "last_updated_by": 1}
 
 
 @pytest.mark.parametrize(
@@ -75,7 +70,7 @@ VALID = {"item_name": "A", "unit_id": 1, "purchase_price": 1, "selling_price": 1
         ("post", URL, None),
         ("post", URL, {**VALID, "item_name": " "}),
         ("post", URL, {**VALID, "item_name": "x" * 151}),
-        ("post", URL, {k: v for k, v in VALID.items() if k != "unit_id"}),
+        ("post", URL, {k: v for k, v in VALID.items() if k != "purchase_price"}),
         ("post", URL, {k: v for k, v in VALID.items() if k != "mrp"}),
         ("post", URL, {**VALID, "purchase_price": "10"}),
         ("post", URL, {**VALID, "purchase_price": True}),

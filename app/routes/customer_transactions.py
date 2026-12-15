@@ -3,19 +3,22 @@ from decimal import Decimal
 from flask import Blueprint, abort, request
 
 from app.db import BUSINESS_TIMEZONE, db_cursor
-from app.stock import PRICE_MAX, STOCK_MAX
+from app.stock import STOCK_MAX
 from app.utils import date_field, decimal_field, id_field, json_body, serialize
 
 customer_transactions_bp = Blueprint("customer_transactions", __name__)
 
+SALE_DATE = "(s.sale_time AT TIME ZONE %(tz)s)::date"
+
 
 def _select(source="customer_transactions"):
     return f"""
-        SELECT t.id, t.customer_id, c.name AS customer_name, t.transaction_date, t.full_box_count,
-               t.empty_box_count, t.total_box_count, t.total_amount, t.paid_amount, t.balance_amount,
+        SELECT t.id, t.customer_id, c.name AS customer_name, t.item_id, i.item_name, t.transaction_date,
+               t.full_box_count, t.empty_box_count, t.total_box_count,
                t.last_updated, t.last_updated_by, u.username AS last_updated_by_username
         FROM {source} t
         JOIN customers c ON c.id = t.customer_id
+        JOIN items i ON i.id = t.item_id
         JOIN users u ON u.id = t.last_updated_by
     """
 
@@ -25,53 +28,73 @@ def _validate(is_update):
     default = None if is_update else Decimal(0)
     return (
         id_field(data, "customer_id"),
+        id_field(data, "item_id"),
         date_field(data, "transaction_date"),
         decimal_field(data, "full_box_count", STOCK_MAX, 3, default=default),
         decimal_field(data, "empty_box_count", STOCK_MAX, 3, default=default),
-        decimal_field(data, "total_amount", PRICE_MAX, 2, default=default),
-        decimal_field(data, "paid_amount", PRICE_MAX, 2, default=default),
         id_field(data, "last_updated_by"),
     )
 
 
-def add_sale(cur, sale_id, boxes, amount):
+def add_sale(cur, sale_id, amount):
+    params = {"tz": BUSINESS_TIMEZONE, "sale_id": sale_id, "amount": amount}
     cur.execute(
-        """INSERT INTO customer_transactions
-               (customer_id, transaction_date, full_box_count, total_amount, paid_amount, last_updated_by)
-           SELECT customer_id, (sale_time AT TIME ZONE %(tz)s)::date, %(boxes)s, %(amount)s,
-                  CASE WHEN payment_mode = 'Credit' THEN 0 ELSE %(amount)s END, created_by
-           FROM sales WHERE id = %(sale_id)s AND customer_id IS NOT NULL
-           ON CONFLICT (customer_id, transaction_date) DO UPDATE
-           SET full_box_count = customer_transactions.full_box_count + EXCLUDED.full_box_count,
-               total_amount = customer_transactions.total_amount + EXCLUDED.total_amount,
-               paid_amount = customer_transactions.paid_amount + EXCLUDED.paid_amount,
-               last_updated = CURRENT_TIMESTAMP, last_updated_by = EXCLUDED.last_updated_by""",
-        {"tz": BUSINESS_TIMEZONE, "boxes": boxes, "amount": amount, "sale_id": sale_id},
+        f"""INSERT INTO customer_transactions
+                (customer_id, item_id, transaction_date, full_box_count, last_updated_by)
+            SELECT s.customer_id, l.item_id, {SALE_DATE}, l.quantity, s.created_by
+            FROM sales s JOIN sale_items l ON l.sale_id = s.id
+            WHERE s.id = %(sale_id)s AND s.customer_id IS NOT NULL
+            ON CONFLICT (customer_id, item_id, transaction_date) DO UPDATE
+            SET full_box_count = customer_transactions.full_box_count + EXCLUDED.full_box_count,
+                last_updated = CURRENT_TIMESTAMP, last_updated_by = EXCLUDED.last_updated_by""",
+        params,
+    )
+    cur.execute(
+        f"""INSERT INTO customer_balances (customer_id, transaction_date, total_amount, paid_amount, last_updated_by)
+            SELECT s.customer_id, {SALE_DATE}, %(amount)s,
+                   CASE WHEN s.payment_mode = 'Credit' THEN 0 ELSE %(amount)s END, s.created_by
+            FROM sales s WHERE s.id = %(sale_id)s AND s.customer_id IS NOT NULL
+            ON CONFLICT (customer_id, transaction_date) DO UPDATE
+            SET total_amount = customer_balances.total_amount + EXCLUDED.total_amount,
+                paid_amount = customer_balances.paid_amount + EXCLUDED.paid_amount,
+                last_updated = CURRENT_TIMESTAMP, last_updated_by = EXCLUDED.last_updated_by""",
+        params,
     )
 
 
-def reverse_sale(cur, sale_id, boxes, amount):
+def reverse_sale(cur, sale_id, amount):
+    params = {"tz": BUSINESS_TIMEZONE, "sale_id": sale_id, "amount": amount}
     cur.execute(
-        """UPDATE customer_transactions t
-           SET full_box_count = GREATEST(t.full_box_count - %(boxes)s, 0),
-               total_amount = GREATEST(t.total_amount - %(amount)s, 0),
-               paid_amount = GREATEST(t.paid_amount - CASE WHEN s.payment_mode = 'Credit' THEN 0 ELSE %(amount)s END, 0),
-               last_updated = CURRENT_TIMESTAMP, last_updated_by = s.created_by
-           FROM sales s
-           WHERE s.id = %(sale_id)s AND t.customer_id = s.customer_id
-             AND t.transaction_date = (s.sale_time AT TIME ZONE %(tz)s)::date""",
-        {"tz": BUSINESS_TIMEZONE, "boxes": boxes, "amount": amount, "sale_id": sale_id},
+        f"""UPDATE customer_transactions t
+            SET full_box_count = GREATEST(t.full_box_count - l.quantity, 0),
+                last_updated = CURRENT_TIMESTAMP, last_updated_by = s.created_by
+            FROM sales s JOIN sale_items l ON l.sale_id = s.id
+            WHERE s.id = %(sale_id)s AND t.customer_id = s.customer_id AND t.item_id = l.item_id
+              AND t.transaction_date = {SALE_DATE}""",
+        params,
+    )
+    cur.execute(
+        f"""UPDATE customer_balances b
+            SET total_amount = GREATEST(b.total_amount - %(amount)s, 0),
+                paid_amount = GREATEST(b.paid_amount - CASE WHEN s.payment_mode = 'Credit' THEN 0 ELSE %(amount)s END, 0),
+                last_updated = CURRENT_TIMESTAMP, last_updated_by = s.created_by
+            FROM sales s
+            WHERE s.id = %(sale_id)s AND b.customer_id = s.customer_id AND b.transaction_date = {SALE_DATE}""",
+        params,
     )
 
 
 @customer_transactions_bp.get("")
 def list_transactions():
-    customer_id = request.args.get("customer_id", type=int)
+    filters, params = [], []
+    for field in ("customer_id", "item_id"):
+        value = request.args.get(field, type=int)
+        if value:
+            filters.append(f"t.{field} = %s")
+            params.append(value)
+    where = f"WHERE {' AND '.join(filters)}" if filters else ""
     with db_cursor() as cur:
-        if customer_id:
-            cur.execute(f"{_select()} WHERE t.customer_id = %s ORDER BY t.transaction_date, t.id", (customer_id,))
-        else:
-            cur.execute(f"{_select()} ORDER BY t.transaction_date, t.id")
+        cur.execute(f"{_select()} {where} ORDER BY t.transaction_date, t.id", params)
         return [serialize(r) for r in cur.fetchall()]
 
 
@@ -92,9 +115,8 @@ def create_transaction():
         cur.execute(
             f"""WITH ins AS (
                     INSERT INTO customer_transactions
-                        (customer_id, transaction_date, full_box_count, empty_box_count, total_amount, paid_amount,
-                         last_updated_by)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING *
+                        (customer_id, item_id, transaction_date, full_box_count, empty_box_count, last_updated_by)
+                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING *
                 ) {_select("ins")}""",
             values,
         )
@@ -109,8 +131,8 @@ def update_transaction(transaction_id):
         cur.execute(
             f"""WITH upd AS (
                     UPDATE customer_transactions
-                    SET customer_id = %s, transaction_date = %s, full_box_count = %s, empty_box_count = %s,
-                        total_amount = %s, paid_amount = %s, last_updated_by = %s, last_updated = CURRENT_TIMESTAMP
+                    SET customer_id = %s, item_id = %s, transaction_date = %s, full_box_count = %s,
+                        empty_box_count = %s, last_updated_by = %s, last_updated = CURRENT_TIMESTAMP
                     WHERE id = %s RETURNING *
                 ) {_select("upd")}""",
             (*values, transaction_id),

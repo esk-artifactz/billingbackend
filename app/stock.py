@@ -69,12 +69,11 @@ def bill_totals_sql(lines_table, parent_column, parent_alias):
             SELECT ROUND(SUM(l.quantity * l.unit_price), 2) AS subtotal,
                    ROUND(SUM(l.quantity * l.unit_price * l.gst / 100), 2) AS gst_amount,
                    json_agg(json_build_object(
-                       'item_id', l.item_id, 'item_name', i.item_name, 'unit', c.unit, 'quantity', l.quantity,
+                       'item_id', l.item_id, 'item_name', i.item_name, 'quantity', l.quantity,
                        'unit_price', l.unit_price, 'gst', l.gst, 'amount', ROUND(l.quantity * l.unit_price, 2)
                    ) ORDER BY l.id) AS items
             FROM {lines_table} l
             JOIN items i ON i.id = l.item_id
-            JOIN configuration c ON c.id = i.unit_id
             WHERE l.{parent_column} = {parent_alias}.id
         ) t
     """

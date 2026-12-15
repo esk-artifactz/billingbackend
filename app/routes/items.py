@@ -11,10 +11,9 @@ items_bp = Blueprint("items", __name__)
 
 def _select(source="items"):
     return f"""
-        SELECT i.id, i.item_name, i.unit_id, c.unit, i.purchase_price, i.selling_price, i.mrp, i.gst,
+        SELECT i.id, i.item_name, i.purchase_price, i.selling_price, i.mrp, i.gst,
                i.stock, i.active, i.last_updated, i.last_updated_by, u.username AS last_updated_by_username
         FROM {source} i
-        JOIN configuration c ON c.id = i.unit_id
         JOIN users u ON u.id = i.last_updated_by
     """
 
@@ -23,7 +22,6 @@ def _validate(is_update):
     data = json_body()
     values = (
         string_field(data, "item_name", 150),
-        id_field(data, "unit_id"),
         decimal_field(data, "purchase_price", PRICE_MAX, 2),
         decimal_field(data, "selling_price", PRICE_MAX, 2),
         decimal_field(data, "mrp", PRICE_MAX, 2),
@@ -32,7 +30,7 @@ def _validate(is_update):
         bool_field(data, "active", default=None if is_update else True),
         id_field(data, "last_updated_by"),
     )
-    if values[3] > values[4]:
+    if values[2] > values[3]:
         abort(400, "'selling_price' cannot be greater than 'mrp'")
     return values
 
@@ -60,9 +58,9 @@ def create_item():
     with db_cursor() as cur:
         cur.execute(
             f"""WITH ins AS (
-                    INSERT INTO items (item_name, unit_id, purchase_price, selling_price, mrp, gst, stock,
+                    INSERT INTO items (item_name, purchase_price, selling_price, mrp, gst, stock,
                                        active, last_updated_by)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
                 ) {_select("ins")}""",
             values,
         )
@@ -77,7 +75,7 @@ def update_item(item_id):
         cur.execute(
             f"""WITH upd AS (
                     UPDATE items
-                    SET item_name = %s, unit_id = %s, purchase_price = %s, selling_price = %s, mrp = %s,
+                    SET item_name = %s, purchase_price = %s, selling_price = %s, mrp = %s,
                         gst = %s, stock = %s, active = %s, last_updated_by = %s,
                         last_updated = CURRENT_TIMESTAMP
                     WHERE id = %s RETURNING *

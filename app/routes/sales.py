@@ -69,7 +69,7 @@ def create_sale():
         insert_lines(cur, "sale_items", "sale_id", sale_id, lines)
         adjust_stock(cur, items, {i: -q for i, q, _, _ in lines}, header[2])
         row = _fetch(cur, sale_id)
-        add_sale(cur, sale_id, sum(q for _, q, _, _ in lines), row["total_amount"])
+        add_sale(cur, sale_id, row["total_amount"])
     return serialize(row), 201
 
 
@@ -84,6 +84,6 @@ def delete_sale(sale_id):
         deltas = {r["item_id"]: r["quantity"] for r in cur.fetchall()}
         if deltas:
             adjust_stock(cur, lock_items(cur, deltas), deltas, sale["created_by"])
-            reverse_sale(cur, sale_id, sum(deltas.values()), _fetch(cur, sale_id)["total_amount"])
+            reverse_sale(cur, sale_id, _fetch(cur, sale_id)["total_amount"])
         cur.execute("DELETE FROM sales WHERE id = %s", (sale_id,))
     return "", 204
