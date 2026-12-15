@@ -41,6 +41,7 @@ def test_crud(client, refs):
     assert res.json["selling_price"] == 110.25 and res.json["stock"] == 12.5
     assert res.json["active"] is False
     assert res.json["last_updated"] > created["last_updated"]
+    assert res.json["last_updated"].endswith("+05:30")
 
 
 def test_not_found(client, refs):

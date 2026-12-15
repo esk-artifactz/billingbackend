@@ -29,6 +29,7 @@ def test_payment_updates_balance(client, refs):
     payment = res.json
     assert (payment["customer_name"], payment["amount"], payment["payment_mode"]) == ("Ravi", 500, "Bank")
     assert payment["payment_date"] == "2026-12-01" and payment["notes"] == "NEFT ref 123" and payment["sale_id"] is None
+    assert payment["created_at"].endswith("+05:30")
     assert client.get(f"{URL}/{payment['id']}").json == payment
 
     balance = client.get(f"/api/customer-balances?customer_id={refs['customer']}").json

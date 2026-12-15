@@ -43,8 +43,29 @@ def test_create_and_get(client, refs):
     assert (tea["stock"], tea["purchase_price"]) == (15.5, 60)
     assert (sugar["stock"], sugar["purchase_price"]) == (12, 40.25)
 
-    assert client.get(URL).json == [created]
+    assert client.get(f"{URL}?from_date=2026-12-01&to_date=2026-12-01").json == [created]
     assert client.get(f"{URL}/{created['id']}").json == created
+
+
+def test_list_by_date_range(client, refs):
+    line = [{"item_id": refs["tea"], "quantity": 1, "unit_price": 1}]
+    ids = {d: client.post(URL, json=_purchase(refs, line, invoice_number=f"INV-{d}", purchase_date=d)).json["id"]
+           for d in ("2026-11-30", "2026-12-01", "2026-12-05")}
+
+    def listed(query):
+        return [p["id"] for p in client.get(f"{URL}?{query}").json]
+
+    assert listed("from_date=2026-12-01&to_date=2026-12-05") == [ids["2026-12-01"], ids["2026-12-05"]]
+    assert listed("from_date=2026-11-01&to_date=2026-11-30") == [ids["2026-11-30"]]
+    assert listed("to_date=2026-12-01") == [ids["2026-12-01"]]
+    assert listed("from_date=2026-12-02&to_date=2026-12-04") == []
+    assert listed("") == []
+
+
+@pytest.mark.parametrize("query", ["from_date=2026-12-05&to_date=2026-12-01", "from_date=01-12-2026", "to_date=2026-02-30"])
+def test_invalid_date_range(client, cursor, query):
+    assert client.get(f"{URL}?{query}").status_code == 400
+    cursor.execute.assert_not_called()
 
 
 def test_update_adjusts_stock(client, refs):
@@ -76,7 +97,7 @@ def test_update_rejects_negative_stock(client, refs):
 def test_unknown_references(client, refs):
     res = client.post(URL, json=_purchase(refs, [{"item_id": 999, "quantity": 1, "unit_price": 1}]))
     assert res.status_code == 400 and "999" in res.json["error"]
-    assert client.get(URL).json == []
+    assert client.get(f"{URL}?from_date=2026-12-01&to_date=2026-12-01").json == []
 
     res = client.post(URL, json=_purchase(refs, [{"item_id": refs["tea"], "quantity": 1, "unit_price": 1}], supplier_id=999))
     assert res.status_code == 400 and "suppliers" in res.json["error"]

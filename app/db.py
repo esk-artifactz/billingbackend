@@ -8,7 +8,7 @@ from psycopg2.extras import RealDictCursor
 DEFAULT_ROLES = ("Admin", "Cashier")
 PAYMENT_MODES = ("Cash", "Card", "UPI", "Credit")
 CUSTOMER_PAYMENT_MODES = ("Cash", "UPI", "Bank", "Card")
-BUSINESS_TIMEZONE = os.environ.get("BUSINESS_TIMEZONE", "Asia/Kolkata")
+BUSINESS_TIMEZONE = "Asia/Kolkata"
 MIGRATION_LOCK_KEY = 4815162342
 
 

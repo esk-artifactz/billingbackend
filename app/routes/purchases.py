@@ -4,7 +4,7 @@ from flask import Blueprint, abort
 
 from app.db import db_cursor
 from app.stock import adjust_stock, bill_totals_sql, insert_lines, line_items, lock_items
-from app.utils import date_field, id_field, json_body, serialize, string_field
+from app.utils import date_field, date_range_args, id_field, json_body, serialize, string_field
 
 purchases_bp = Blueprint("purchases", __name__)
 
@@ -49,8 +49,12 @@ def _fetch(cur, purchase_id):
 
 @purchases_bp.get("")
 def list_purchases():
+    from_date, to_date = date_range_args()
     with db_cursor() as cur:
-        cur.execute(f"{SELECT_PURCHASE} ORDER BY p.id")
+        cur.execute(
+            f"{SELECT_PURCHASE} WHERE p.purchase_date BETWEEN %s AND %s ORDER BY p.purchase_date, p.id",
+            (from_date, to_date),
+        )
         return [serialize(r) for r in cur.fetchall()]
 
 

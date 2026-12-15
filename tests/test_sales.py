@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pytest
 
 URL = "/api/sales"
@@ -28,7 +30,7 @@ def test_create_get_delete(client, refs):
     assert res.status_code == 201
     sale = res.json
     assert sale["customer_name"] == "Ravi" and sale["payment_mode"] == "UPI"
-    assert sale["created_by_username"] == "cashier" and sale["sale_time"]
+    assert sale["created_by_username"] == "cashier" and sale["sale_time"].endswith("+05:30")
     assert [(i["item_name"], i["quantity"], i["unit_price"], i["gst"], i["amount"]) for i in sale["items"]] == [
         ("Green Tea", 2, 90, 5, 180), ("Sugar", 1.5, 95, 18, 142.5)
     ]
@@ -36,6 +38,11 @@ def test_create_get_delete(client, refs):
     assert (_stock(client, refs["tea"]), _stock(client, refs["sugar"])) == (8, 8.5)
 
     assert client.get(URL).json == [sale]
+    today = date.fromisoformat(sale["sale_time"][:10])
+    assert client.get(f"{URL}?from_date={today}&to_date={today}").json == [sale]
+    assert client.get(f"{URL}?from_date={today - timedelta(days=7)}").json == [sale]
+    assert client.get(f"{URL}?to_date={today - timedelta(days=1)}").json == []
+    assert client.get(f"{URL}?from_date={today + timedelta(days=1)}&to_date={today + timedelta(days=2)}").json == []
     assert client.get(f"{URL}/{sale['id']}").json == sale
 
     assert client.delete(f"{URL}/{sale['id']}").status_code == 204

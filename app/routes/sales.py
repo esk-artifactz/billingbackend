@@ -1,9 +1,9 @@
 from flask import Blueprint, abort
 
-from app.db import PAYMENT_MODES, db_cursor
+from app.db import BUSINESS_TIMEZONE, PAYMENT_MODES, db_cursor
 from app.routes.customer_transactions import add_sale, reverse_sale
 from app.stock import adjust_stock, bill_totals_sql, insert_lines, line_items, lock_items
-from app.utils import id_field, json_body, serialize
+from app.utils import date_range_args, id_field, json_body, serialize
 
 sales_bp = Blueprint("sales", __name__)
 
@@ -36,8 +36,15 @@ def _fetch(cur, sale_id):
 
 @sales_bp.get("")
 def list_sales():
+    from_date, to_date = date_range_args()
     with db_cursor() as cur:
-        cur.execute(f"{SELECT_SALE} ORDER BY s.id")
+        cur.execute(
+            f"""{SELECT_SALE}
+                WHERE s.sale_time >= %(from)s::timestamp AT TIME ZONE %(tz)s
+                  AND s.sale_time < (%(to)s + 1)::timestamp AT TIME ZONE %(tz)s
+                ORDER BY s.sale_time, s.id""",
+            {"from": from_date, "to": to_date, "tz": BUSINESS_TIMEZONE},
+        )
         return [serialize(r) for r in cur.fetchall()]
 
 

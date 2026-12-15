@@ -1,17 +1,23 @@
 import re
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from flask import abort, request
 
 GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+IST = timezone(timedelta(hours=5, minutes=30), "IST")
+
+
+def _json_value(value):
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).astimezone(IST).isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return float(value) if isinstance(value, Decimal) else value
 
 
 def serialize(row):
-    return {
-        k: v.isoformat() if isinstance(v, date) else float(v) if isinstance(v, Decimal) else v
-        for k, v in row.items()
-    }
+    return {k: _json_value(v) for k, v in row.items()}
 
 
 def json_body():
@@ -57,6 +63,16 @@ def date_field(data, field, required=True):
     except ValueError:
         pass
     abort(400, f"'{field}' is required and must be a date in YYYY-MM-DD format")
+
+
+def date_range_args():
+    to_date = date_field(request.args, "to_date", required=False)
+    from_date = date_field(request.args, "from_date", required=False) or to_date
+    today = datetime.now(IST).date()
+    from_date, to_date = from_date or today, to_date or today
+    if from_date > to_date:
+        abort(400, "'from_date' cannot be after 'to_date'")
+    return from_date, to_date
 
 
 def bool_field(data, field, default=None):
