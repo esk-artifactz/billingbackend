@@ -3,7 +3,7 @@ import re
 from flask import Blueprint, abort
 from psycopg2.errors import ForeignKeyViolation
 
-from app.db import db_cursor
+from app.db import CUSTOMER_PAYMENT_MODES, db_cursor
 from app.utils import gstin_field, id_field, json_body, optional_string_field, serialize, string_field
 
 customers_bp = Blueprint("customers", __name__)
@@ -51,6 +51,45 @@ def get_customer(customer_id):
     return serialize(row)
 
 
+@customers_bp.get("/<int:customer_id>/summary")
+def get_customer_summary(customer_id):
+    with db_cursor() as cur:
+        cur.execute("SELECT id AS customer_id, name AS customer_name FROM customers WHERE id = %s", (customer_id,))
+        customer = cur.fetchone()
+        if not customer:
+            abort(404, "Customer not found")
+        cur.execute(
+            """SELECT COALESCE(SUM(total_amount), 0) AS total_amount, COALESCE(SUM(paid_amount), 0) AS paid_amount,
+                      COALESCE(SUM(balance_amount), 0) AS pending_amount
+               FROM customer_balances WHERE customer_id = %s""",
+            (customer_id,),
+        )
+        amounts = cur.fetchone()
+        cur.execute(
+            """SELECT t.item_id, i.item_name, SUM(t.full_box_count) AS full_box_count,
+                      SUM(t.empty_box_count) AS empty_box_count, SUM(t.total_box_count) AS total_box_count,
+                      SUM(t.full_box_count) - SUM(t.empty_box_count) AS pending_empty_count
+               FROM customer_transactions t JOIN items i ON i.id = t.item_id
+               WHERE t.customer_id = %s
+               GROUP BY t.item_id, i.item_name ORDER BY i.item_name""",
+            (customer_id,),
+        )
+        items = [serialize(r) for r in cur.fetchall()]
+        cur.execute(
+            "SELECT payment_mode, SUM(amount) AS amount FROM customer_payments WHERE customer_id = %s GROUP BY payment_mode",
+            (customer_id,),
+        )
+        paid_by_mode = {r["payment_mode"]: float(r["amount"]) for r in cur.fetchall()}
+    counts = ("full_box_count", "empty_box_count", "total_box_count", "pending_empty_count")
+    return {
+        **customer,
+        **serialize(amounts),
+        "cylinders": {k: sum(item[k] for item in items) for k in counts},
+        "items": items,
+        "payments_by_mode": {mode: paid_by_mode.get(mode, 0.0) for mode in CUSTOMER_PAYMENT_MODES},
+    }
+
+
 @customers_bp.post("")
 def create_customer():
     values = _validate()
@@ -73,7 +112,7 @@ def delete_customer(customer_id):
             cur.execute("DELETE FROM customers WHERE id = %s RETURNING id", (customer_id,))
             deleted = cur.fetchone()
     except ForeignKeyViolation:
-        abort(409, "Customer has sales or transactions and cannot be deleted")
+        abort(409, "Customer has sales, transactions or payments and cannot be deleted")
     if not deleted:
         abort(404, "Customer not found")
     return "", 204

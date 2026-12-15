@@ -99,6 +99,34 @@ def test_sales_update_item_boxes_and_customer_balance(client, refs):
     assert _amounts(client.get(BALANCES).json[0]) == (2835, 0, 2835)
 
 
+def test_empty_return_adds_to_existing_row(client, refs):
+    _sell(client, refs, [("lpg14", 5)])
+    body = {"customer_id": refs["customer"], "item_id": refs["lpg14"], "empty_box_count": 2, "last_updated_by": refs["user"]}
+    assert _boxes(client.post(f"{URL}/empty-return", json=body).json) == ("LPG 14kg", 5, 2, 7)
+    res = client.post(f"{URL}/empty-return", json={**body, "empty_box_count": 1.5})
+    assert res.status_code == 200 and _boxes(res.json) == ("LPG 14kg", 5, 3.5, 8.5)
+    assert len(client.get(URL).json) == 1
+
+    res = client.post(f"{URL}/empty-return", json={**body, "item_id": refs["lpg5"], "transaction_date": "2026-11-30"})
+    assert res.json["transaction_date"] == "2026-11-30" and _boxes(res.json) == ("LPG 5kg", 0, 2, 2)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"item_id": 1, "empty_box_count": 1, "last_updated_by": 1},
+        {"customer_id": 1, "empty_box_count": 1, "last_updated_by": 1},
+        {"customer_id": 1, "item_id": 1, "last_updated_by": 1},
+        {"customer_id": 1, "item_id": 1, "empty_box_count": 0, "last_updated_by": 1},
+        {"customer_id": 1, "item_id": 1, "empty_box_count": 1},
+        {"customer_id": 1, "item_id": 1, "empty_box_count": 1, "last_updated_by": 1, "transaction_date": "13/12/2026"},
+    ],
+)
+def test_empty_return_validation(client, cursor, body):
+    assert client.post(f"{URL}/empty-return", json=body).status_code == 400
+    cursor.execute.assert_not_called()
+
+
 def test_migrates_per_customer_table(test_schema, monkeypatch):
     from app.db import init_db
 
@@ -106,7 +134,7 @@ def test_migrates_per_customer_table(test_schema, monkeypatch):
     init_db()
     conn = test_schema()
     with conn, conn.cursor() as cur:
-        cur.execute("DROP TABLE customer_transactions, customer_balances")
+        cur.execute("DROP TABLE customer_payments, customer_transactions, customer_balances")
         cur.execute("ALTER TABLE items ADD COLUMN unit_id BIGINT REFERENCES configuration(id)")
         cur.execute("INSERT INTO users (username, full_name) VALUES ('admin', 'Admin') RETURNING id")
         user_id = cur.fetchone()[0]

@@ -60,6 +60,14 @@ def add_sale(cur, sale_id, amount):
                 last_updated = CURRENT_TIMESTAMP, last_updated_by = EXCLUDED.last_updated_by""",
         params,
     )
+    cur.execute(
+        f"""INSERT INTO customer_payments (customer_id, payment_date, amount, payment_mode, sale_id, created_by)
+            SELECT s.customer_id, {SALE_DATE}, %(amount)s, s.payment_mode, s.id, s.created_by
+            FROM sales s
+            WHERE s.id = %(sale_id)s AND s.customer_id IS NOT NULL AND s.payment_mode <> 'Credit'
+              AND %(amount)s > 0""",
+        params,
+    )
 
 
 def reverse_sale(cur, sale_id, amount):
@@ -96,6 +104,38 @@ def list_transactions():
     with db_cursor() as cur:
         cur.execute(f"{_select()} {where} ORDER BY t.transaction_date, t.id", params)
         return [serialize(r) for r in cur.fetchall()]
+
+
+@customer_transactions_bp.post("/empty-return")
+def return_empties():
+    data = json_body()
+    params = {
+        "customer_id": id_field(data, "customer_id"),
+        "item_id": id_field(data, "item_id"),
+        "count": decimal_field(data, "empty_box_count", STOCK_MAX, 3),
+        "date": date_field(data, "transaction_date", required=False),
+        "user_id": id_field(data, "last_updated_by"),
+        "tz": BUSINESS_TIMEZONE,
+    }
+    if params["count"] == 0:
+        abort(400, "'empty_box_count' must be greater than 0")
+    with db_cursor() as cur:
+        cur.execute(
+            f"""WITH ups AS (
+                    INSERT INTO customer_transactions
+                        (customer_id, item_id, transaction_date, empty_box_count, last_updated_by)
+                    VALUES (%(customer_id)s, %(item_id)s,
+                            COALESCE(%(date)s, (CURRENT_TIMESTAMP AT TIME ZONE %(tz)s)::date),
+                            %(count)s, %(user_id)s)
+                    ON CONFLICT (customer_id, item_id, transaction_date) DO UPDATE
+                    SET empty_box_count = customer_transactions.empty_box_count + EXCLUDED.empty_box_count,
+                        last_updated = CURRENT_TIMESTAMP, last_updated_by = EXCLUDED.last_updated_by
+                    RETURNING *
+                ) {_select("ups")}""",
+            params,
+        )
+        row = cur.fetchone()
+    return serialize(row)
 
 
 @customer_transactions_bp.get("/<int:transaction_id>")

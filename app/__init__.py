@@ -10,6 +10,7 @@ from werkzeug.exceptions import HTTPException
 from .db import get_connection, init_db, release_connection
 from .routes.configuration import configuration_bp
 from .routes.customer_balances import customer_balances_bp
+from .routes.customer_payments import customer_payments_bp
 from .routes.customer_transactions import customer_transactions_bp
 from .routes.customers import customers_bp
 from .routes.items import items_bp
@@ -43,6 +44,7 @@ def create_app(config=None):
     app.register_blueprint(sales_bp, url_prefix="/api/sales")
     app.register_blueprint(customer_transactions_bp, url_prefix="/api/customer-transactions")
     app.register_blueprint(customer_balances_bp, url_prefix="/api/customer-balances")
+    app.register_blueprint(customer_payments_bp, url_prefix="/api/customer-payments")
 
     @app.get("/health")
     def health():

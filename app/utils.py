@@ -47,8 +47,10 @@ def gstin_field(data, field="gstin"):
     return gstin and gstin.upper()
 
 
-def date_field(data, field):
+def date_field(data, field, required=True):
     value = data.get(field)
+    if value is None and not required:
+        return None
     try:
         if isinstance(value, str) and len(value) == 10:
             return date.fromisoformat(value)
