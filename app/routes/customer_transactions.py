@@ -92,6 +92,38 @@ def reverse_sale(cur, sale_id, amount):
     )
 
 
+def apply_sale_return(cur, sale_id, return_id, amount, refund_mode, user_id):
+    params = {"tz": BUSINESS_TIMEZONE, "sale_id": sale_id, "return_id": return_id, "amount": amount,
+              "refund_mode": refund_mode, "user_id": user_id}
+    cur.execute(
+        f"""UPDATE customer_transactions t
+            SET full_box_count = GREATEST(t.full_box_count - l.quantity, 0),
+                last_updated = CURRENT_TIMESTAMP, last_updated_by = %(user_id)s
+            FROM sales s JOIN sales_return_items l ON l.return_id = %(return_id)s
+            WHERE s.id = %(sale_id)s AND t.customer_id = s.customer_id AND t.item_id = l.item_id
+              AND t.transaction_date = {SALE_DATE}""",
+        params,
+    )
+    cur.execute(
+        f"""UPDATE customer_balances b
+            SET total_amount = GREATEST(b.total_amount - %(amount)s, 0),
+                paid_amount = GREATEST(b.paid_amount - CASE WHEN %(refund_mode)s = 'Adjust' THEN 0 ELSE %(amount)s END, 0),
+                last_updated = CURRENT_TIMESTAMP, last_updated_by = %(user_id)s
+            FROM sales s
+            WHERE s.id = %(sale_id)s AND b.customer_id = s.customer_id AND b.transaction_date = {SALE_DATE}""",
+        params,
+    )
+    cur.execute(
+        """INSERT INTO customer_payments
+               (customer_id, payment_date, amount, payment_mode, sales_return_id, notes, created_by)
+           SELECT s.customer_id, (CURRENT_TIMESTAMP AT TIME ZONE %(tz)s)::date, 0 - %(amount)s, %(refund_mode)s,
+                  %(return_id)s, 'Refund for sale #' || s.id, %(user_id)s
+           FROM sales s
+           WHERE s.id = %(sale_id)s AND s.customer_id IS NOT NULL AND %(refund_mode)s <> 'Adjust' AND %(amount)s > 0""",
+        params,
+    )
+
+
 @customer_transactions_bp.get("")
 def list_transactions():
     filters, params = [], []

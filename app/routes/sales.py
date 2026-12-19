@@ -7,6 +7,9 @@ from app.utils import date_range_args, id_field, json_body, serialize
 
 sales_bp = Blueprint("sales", __name__)
 
+SALE_IN_RANGE = """s.sale_time >= %(from)s::timestamp AT TIME ZONE %(tz)s
+    AND s.sale_time < (%(to)s + 1)::timestamp AT TIME ZONE %(tz)s"""
+
 SELECT_SALE = f"""
     SELECT s.id, s.customer_id, c.name AS customer_name, s.payment_mode, s.sale_time,
            t.subtotal, t.gst_amount, t.subtotal + t.gst_amount AS total_amount, t.items,
@@ -37,15 +40,24 @@ def _fetch(cur, sale_id):
 @sales_bp.get("")
 def list_sales():
     from_date, to_date = date_range_args()
+    params = {"from": from_date, "to": to_date, "tz": BUSINESS_TIMEZONE}
     with db_cursor() as cur:
+        cur.execute(f"{SELECT_SALE} WHERE {SALE_IN_RANGE} ORDER BY s.sale_time, s.id", params)
+        sales = [serialize(r) for r in cur.fetchall()]
         cur.execute(
-            f"""{SELECT_SALE}
-                WHERE s.sale_time >= %(from)s::timestamp AT TIME ZONE %(tz)s
-                  AND s.sale_time < (%(to)s + 1)::timestamp AT TIME ZONE %(tz)s
-                ORDER BY s.sale_time, s.id""",
-            {"from": from_date, "to": to_date, "tz": BUSINESS_TIMEZONE},
+            f"""SELECT COALESCE(ROUND(SUM(l.quantity * l.unit_price * (1 + l.gst / 100)), 2), 0) AS total_amount
+                FROM sales s JOIN sale_items l ON l.sale_id = s.id
+                WHERE {SALE_IN_RANGE}""",
+            params,
         )
-        return [serialize(r) for r in cur.fetchall()]
+        total = cur.fetchone()
+    return {
+        "from_date": from_date.isoformat(),
+        "to_date": to_date.isoformat(),
+        "count": len(sales),
+        **serialize(total),
+        "sales": sales,
+    }
 
 
 @sales_bp.get("/<int:sale_id>")
@@ -87,6 +99,9 @@ def delete_sale(sale_id):
         sale = cur.fetchone()
         if not sale:
             abort(404, "Sale not found")
+        cur.execute("SELECT 1 FROM sales_returns WHERE sale_id = %s LIMIT 1", (sale_id,))
+        if cur.fetchone():
+            abort(409, "Sale has returns and cannot be deleted")
         cur.execute("SELECT item_id, quantity FROM sale_items WHERE sale_id = %s", (sale_id,))
         deltas = {r["item_id"]: r["quantity"] for r in cur.fetchall()}
         if deltas:

@@ -37,17 +37,24 @@ def test_create_get_delete(client, refs):
     assert (sale["subtotal"], sale["gst_amount"], sale["total_amount"]) == (322.5, 34.65, 357.15)
     assert (_stock(client, refs["tea"]), _stock(client, refs["sugar"])) == (8, 8.5)
 
-    assert client.get(URL).json == [sale]
     today = date.fromisoformat(sale["sale_time"][:10])
-    assert client.get(f"{URL}?from_date={today}&to_date={today}").json == [sale]
-    assert client.get(f"{URL}?from_date={today - timedelta(days=7)}").json == [sale]
-    assert client.get(f"{URL}?to_date={today - timedelta(days=1)}").json == []
-    assert client.get(f"{URL}?from_date={today + timedelta(days=1)}&to_date={today + timedelta(days=2)}").json == []
+    assert client.get(URL).json == {"from_date": str(today), "to_date": str(today), "count": 1,
+                                    "total_amount": 357.15, "sales": [sale]}
+    assert client.get(f"{URL}?from_date={today}&to_date={today}").json["sales"] == [sale]
+    assert client.get(f"{URL}?from_date={today - timedelta(days=7)}").json["sales"] == [sale]
+    empty = client.get(f"{URL}?to_date={today - timedelta(days=1)}").json
+    assert (empty["count"], empty["total_amount"], empty["sales"]) == (0, 0, [])
+    assert client.get(f"{URL}?from_date={today + timedelta(days=1)}&to_date={today + timedelta(days=2)}").json["sales"] == []
     assert client.get(f"{URL}/{sale['id']}").json == sale
 
+    client.post(URL, json={"created_by": refs["user"], "items": [{"item_id": refs["tea"], "quantity": 1}]})
+    listed = client.get(URL).json
+    assert (listed["count"], listed["total_amount"]) == (2, 451.65)
+
     assert client.delete(f"{URL}/{sale['id']}").status_code == 204
-    assert (_stock(client, refs["tea"]), _stock(client, refs["sugar"])) == (10, 10)
+    assert (_stock(client, refs["tea"]), _stock(client, refs["sugar"])) == (9, 10)
     assert client.get(f"{URL}/{sale['id']}").status_code == 404
+    assert client.get(URL).json["total_amount"] == 94.5
     assert client.delete(f"{URL}/{sale['id']}").status_code == 404
 
 
@@ -87,14 +94,14 @@ def test_insufficient_stock(client, refs):
     lines = [{"item_id": refs["tea"], "quantity": 1}, {"item_id": refs["sugar"], "quantity": 10.001}]
     res = client.post(URL, json={"created_by": refs["user"], "items": lines})
     assert res.status_code == 409 and "Sugar" in res.json["error"]
-    assert client.get(URL).json == []
+    assert client.get(URL).json["sales"] == []
     assert _stock(client, refs["tea"]) == 10
 
 
 def test_price_above_mrp(client, refs):
     res = client.post(URL, json={"created_by": refs["user"], "items": [{"item_id": refs["tea"], "quantity": 1, "unit_price": 101}]})
     assert res.status_code == 400 and "Green Tea" in res.json["error"]
-    assert client.get(URL).json == []
+    assert client.get(URL).json["sales"] == []
 
 
 @pytest.mark.parametrize("override, table", [({"customer_id": 999}, "customers"), ({"items": [{"item_id": 999, "quantity": 1}]}, "999")])

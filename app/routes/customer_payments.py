@@ -10,7 +10,7 @@ customer_payments_bp = Blueprint("customer_payments", __name__)
 def _select(source="customer_payments"):
     return f"""
         SELECT p.id, p.customer_id, c.name AS customer_name, p.payment_date, p.amount, p.payment_mode,
-               p.sale_id, p.notes, p.created_at, p.created_by, u.username AS created_by_username
+               p.sale_id, p.sales_return_id, p.notes, p.created_at, p.created_by, u.username AS created_by_username
         FROM {source} p
         JOIN customers c ON c.id = p.customer_id
         JOIN users u ON u.id = p.created_by

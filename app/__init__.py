@@ -15,8 +15,10 @@ from .routes.customer_transactions import customer_transactions_bp
 from .routes.customers import customers_bp
 from .routes.items import items_bp
 from .routes.purchases import purchases_bp
+from .routes.reports import reports_bp
 from .routes.roles import roles_bp
 from .routes.sales import sales_bp
+from .routes.sales_returns import sales_returns_bp
 from .routes.suppliers import suppliers_bp
 from .routes.users import users_bp
 
@@ -45,6 +47,8 @@ def create_app(config=None):
     app.register_blueprint(customer_transactions_bp, url_prefix="/api/customer-transactions")
     app.register_blueprint(customer_balances_bp, url_prefix="/api/customer-balances")
     app.register_blueprint(customer_payments_bp, url_prefix="/api/customer-payments")
+    app.register_blueprint(reports_bp, url_prefix="/api/reports")
+    app.register_blueprint(sales_returns_bp, url_prefix="/api/sales-returns")
 
     @app.get("/health")
     def health():
