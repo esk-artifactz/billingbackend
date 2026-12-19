@@ -3,9 +3,10 @@ from decimal import Decimal
 from flask import Blueprint
 
 from app.db import BUSINESS_TIMEZONE, PAYMENT_MODES, db_cursor
+from app.routes.expenses import expense_summary
 from app.routes.purchases import SELECT_PURCHASE
-from app.routes.sales import SALE_IN_RANGE
-from app.utils import date_range_args, serialize
+from app.routes.sales import SALE_IN_RANGE, SELECT_SALE
+from app.utils import IST, date_range_args, serialize
 
 reports_bp = Blueprint("reports", __name__)
 
@@ -62,6 +63,14 @@ def _totals(rows):
     return {"subtotal": subtotal, "gst_amount": gst_amount, "total_amount": subtotal + gst_amount}
 
 
+def _by_date(rows, date_of):
+    days = {}
+    for row in rows:
+        days.setdefault(date_of(row), []).append(row)
+    return [{"date": day.isoformat(), "count": len(day_rows), **serialize(_totals(day_rows))}
+            for day, day_rows in sorted(days.items())]
+
+
 @reports_bp.get("/sales")
 def sales_report():
     from_date, to_date = date_range_args()
@@ -69,10 +78,13 @@ def sales_report():
     with db_cursor() as cur:
         cur.execute(SALES_BY_MODE, params)
         modes = {r["payment_mode"]: r for r in cur.fetchall()}
+        cur.execute(f"{SELECT_SALE} WHERE {SALE_IN_RANGE} ORDER BY s.sale_time, s.id", params)
+        sale_rows = cur.fetchall()
         cur.execute(f"{SELECT_PURCHASE} WHERE {PURCHASE_IN_RANGE} ORDER BY p.purchase_date, p.id", params)
         invoices = cur.fetchall()
         cur.execute(ITEMS, params)
         items = [serialize(r) for r in cur.fetchall()]
+        expenses = expense_summary(cur, from_date, to_date)
 
     sales = _totals(modes.values())
     purchases = _totals(invoices)
@@ -83,6 +95,8 @@ def sales_report():
             "sales_total": sales["total_amount"],
             "purchase_total": purchases["total_amount"],
             "difference": sales["total_amount"] - purchases["total_amount"],
+            "expense_total": expenses["total_amount"],
+            "net_amount": sales["total_amount"] - purchases["total_amount"] - expenses["total_amount"],
         }),
         "sales": {
             "count": sum(r["count"] for r in modes.values()),
@@ -92,7 +106,15 @@ def sales_report():
                 if (row := modes.get(mode)) else {"count": 0, "total_amount": 0.0}
                 for mode in PAYMENT_MODES
             },
+            "by_date": _by_date(sale_rows, lambda r: r["sale_time"].astimezone(IST).date()),
+            "invoices": [serialize(r) for r in sale_rows],
         },
-        "purchases": {"count": len(invoices), **serialize(purchases), "invoices": [serialize(r) for r in invoices]},
+        "purchases": {
+            "count": len(invoices),
+            **serialize(purchases),
+            "by_date": _by_date(invoices, lambda r: r["purchase_date"]),
+            "invoices": [serialize(r) for r in invoices],
+        },
+        "expenses": serialize(expenses),
         "items": items,
     }
