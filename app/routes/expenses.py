@@ -9,15 +9,18 @@ from app.utils import (date_field, date_range_args, decimal_field, id_field, jso
 
 expenses_bp = Blueprint("expenses", __name__)
 
-DEFAULT_CATEGORIES = ("Fuel", "Tea/Coffee", "Vehicle FC", "Vehicle Maintenance", "Salary", "Rent", "Electricity",
-                      "Miscellaneous")
+EXPENSE_DATE = "COALESCE(%(date)s, (CURRENT_TIMESTAMP AT TIME ZONE %(tz)s)::date)"
 
 
 def _select(source="expenses"):
     return f"""
-        SELECT e.id, e.expense_date, e.category, e.amount, e.payment_mode, e.description,
+        SELECT e.id, e.expense_date, e.category_id, c.name AS category, e.employee_id, emp.name AS employee_name,
+               e.amount, e.payment_mode, e.description,
                e.last_updated, e.last_updated_by, u.username AS last_updated_by_username
-        FROM {source} e JOIN users u ON u.id = e.last_updated_by
+        FROM {source} e
+        JOIN expense_categories c ON c.id = e.category_id
+        LEFT JOIN employees emp ON emp.id = e.employee_id
+        JOIN users u ON u.id = e.last_updated_by
     """
 
 
@@ -29,9 +32,15 @@ def _validate():
     payment_mode = data.get("payment_mode", "Cash")
     if payment_mode not in CUSTOMER_PAYMENT_MODES:
         abort(400, f"'payment_mode' must be one of: {', '.join(CUSTOMER_PAYMENT_MODES)}")
+    if data.get("category_id") is not None:
+        category_id, category = id_field(data, "category_id"), None
+    else:
+        category_id, category = None, string_field(data, "category", 50)
     return {
         "date": date_field(data, "expense_date", required=False),
-        "category": string_field(data, "category", 50),
+        "category_id": category_id,
+        "category": category,
+        "employee_id": id_field(data, "employee_id"),
         "amount": amount,
         "payment_mode": payment_mode,
         "description": optional_string_field(data, "description", 300),
@@ -40,22 +49,40 @@ def _validate():
     }
 
 
-EXPENSE_DATE = "COALESCE(%(date)s, (CURRENT_TIMESTAMP AT TIME ZONE %(tz)s)::date)"
+def _resolve_references(cur, params, current=None):
+    cur.execute(
+        """SELECT id, active FROM expense_categories
+           WHERE id = %(category_id)s OR (%(category_id)s IS NULL AND lower(name) = lower(%(category)s))""",
+        params,
+    )
+    category = cur.fetchone()
+    if not category or not (category["active"] or (current and category["id"] == current["category_id"])):
+        abort(400, "Expense category not found or inactive")
+    cur.execute("SELECT id, active FROM employees WHERE id = %(employee_id)s", params)
+    employee = cur.fetchone()
+    if not employee or not (employee["active"] or (current and employee["id"] == current["employee_id"])):
+        abort(400, "Employee not found or inactive")
+    return {**params, "category_id": category["id"]}
+
+
+def _group(rows, key, fields):
+    groups = {}
+    for row in rows:
+        entry = groups.setdefault(row[key], {**{f: row[f] for f in fields}, "count": 0, "total_amount": Decimal(0)})
+        entry["count"] += 1
+        entry["total_amount"] += row["amount"]
+    return [serialize(g) for g in sorted(groups.values(), key=lambda g: -g["total_amount"])]
 
 
 def expense_summary(cur, from_date, to_date):
     cur.execute(f"{_select()} WHERE e.expense_date BETWEEN %s AND %s ORDER BY e.expense_date, e.id",
                 (from_date, to_date))
     rows = cur.fetchall()
-    categories = {}
-    for row in rows:
-        entry = categories.setdefault(row["category"], {"category": row["category"], "count": 0, "total_amount": Decimal(0)})
-        entry["count"] += 1
-        entry["total_amount"] += row["amount"]
     return {
         "count": len(rows),
         "total_amount": sum((r["amount"] for r in rows), Decimal(0)),
-        "by_category": [serialize(c) for c in sorted(categories.values(), key=lambda c: -c["total_amount"])],
+        "by_category": _group(rows, "category_id", ("category_id", "category")),
+        "by_employee": _group(rows, "employee_id", ("employee_id", "employee_name")),
         "expenses": [serialize(r) for r in rows],
     }
 
@@ -69,11 +96,10 @@ def list_expenses():
 
 
 @expenses_bp.get("/categories")
-def list_categories():
+def list_category_names():
     with db_cursor() as cur:
-        cur.execute("SELECT DISTINCT category FROM expenses")
-        used = {r["category"] for r in cur.fetchall()}
-    return sorted(used | set(DEFAULT_CATEGORIES), key=str.lower)
+        cur.execute("SELECT name FROM expense_categories WHERE active ORDER BY lower(name)")
+        return [r["name"] for r in cur.fetchall()]
 
 
 @expenses_bp.get("/<int:expense_id>")
@@ -90,10 +116,13 @@ def get_expense(expense_id):
 def create_expense():
     params = _validate()
     with db_cursor() as cur:
+        params = _resolve_references(cur, params)
         cur.execute(
             f"""WITH ins AS (
-                    INSERT INTO expenses (expense_date, category, amount, payment_mode, description, last_updated_by)
-                    VALUES ({EXPENSE_DATE}, %(category)s, %(amount)s, %(payment_mode)s, %(description)s, %(user_id)s)
+                    INSERT INTO expenses
+                        (expense_date, category_id, employee_id, amount, payment_mode, description, last_updated_by)
+                    VALUES ({EXPENSE_DATE}, %(category_id)s, %(employee_id)s, %(amount)s, %(payment_mode)s,
+                            %(description)s, %(user_id)s)
                     RETURNING *
                 ) {_select("ins")}""",
             params,
@@ -106,19 +135,22 @@ def create_expense():
 def update_expense(expense_id):
     params = {**_validate(), "id": expense_id}
     with db_cursor() as cur:
+        cur.execute("SELECT category_id, employee_id FROM expenses WHERE id = %s FOR UPDATE", (expense_id,))
+        current = cur.fetchone()
+        if not current:
+            abort(404, "Expense not found")
+        params = _resolve_references(cur, params, current)
         cur.execute(
             f"""WITH upd AS (
                     UPDATE expenses
-                    SET expense_date = {EXPENSE_DATE}, category = %(category)s, amount = %(amount)s,
-                        payment_mode = %(payment_mode)s, description = %(description)s,
+                    SET expense_date = {EXPENSE_DATE}, category_id = %(category_id)s, employee_id = %(employee_id)s,
+                        amount = %(amount)s, payment_mode = %(payment_mode)s, description = %(description)s,
                         last_updated_by = %(user_id)s, last_updated = CURRENT_TIMESTAMP
                     WHERE id = %(id)s RETURNING *
                 ) {_select("upd")}""",
             params,
         )
         row = cur.fetchone()
-    if not row:
-        abort(404, "Expense not found")
     return serialize(row)
 
 

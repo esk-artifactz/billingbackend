@@ -40,9 +40,14 @@ def test_sales_and_purchase_report(client, refs):
     invoice = _purchase(client, refs, "INV-1", today, [{"item_id": refs["tea"], "quantity": 10, "unit_price": 50},
                                                         {"item_id": refs["sugar"], "quantity": 5, "unit_price": 40}])
     _purchase(client, refs, "INV-OLD", "2026-01-01", [{"item_id": refs["tea"], "quantity": 1, "unit_price": 1}])
-    fuel = client.post("/api/expenses", json={"expense_date": today, "category": "Fuel", "amount": 100, "last_updated_by": refs["user"]}).json
-    tea = client.post("/api/expenses", json={"expense_date": today, "category": "Tea/Coffee", "amount": 60.5, "last_updated_by": refs["user"]}).json
-    client.post("/api/expenses", json={"expense_date": "2026-01-01", "category": "Fuel", "amount": 999, "last_updated_by": refs["user"]})
+    driver = client.post("/api/employees", json={"name": "Murugan", "last_updated_by": refs["user"]}).json["id"]
+
+    def expense(**body):
+        return client.post("/api/expenses", json={"employee_id": driver, "last_updated_by": refs["user"], **body}).json
+
+    fuel = expense(expense_date=today, category="Fuel", amount=100)
+    tea = expense(expense_date=today, category="Tea/Coffee", amount=60.5)
+    expense(expense_date="2026-01-01", category="Fuel", amount=999)
 
     res = client.get(f"{URL}?from_date={today}&to_date={today}")
     assert res.status_code == 200
@@ -52,7 +57,9 @@ def test_sales_and_purchase_report(client, refs):
                                  "expense_total": 160.5, "net_amount": -323.5}
     assert report["expenses"] == {
         "count": 2, "total_amount": 160.5,
-        "by_category": [{"category": "Fuel", "count": 1, "total_amount": 100}, {"category": "Tea/Coffee", "count": 1, "total_amount": 60.5}],
+        "by_category": [{"category_id": fuel["category_id"], "category": "Fuel", "count": 1, "total_amount": 100},
+                        {"category_id": tea["category_id"], "category": "Tea/Coffee", "count": 1, "total_amount": 60.5}],
+        "by_employee": [{"employee_id": driver, "employee_name": "Murugan", "count": 2, "total_amount": 160.5}],
         "expenses": [fuel, tea],
     }
 
@@ -84,7 +91,7 @@ def test_report_outside_range_is_empty(client, refs):
 
     report = client.get(f"{URL}?from_date=2026-02-01&to_date={yesterday}").json
     assert report["summary"] == {"sales_total": 0, "purchase_total": 0, "difference": 0, "expense_total": 0, "net_amount": 0}
-    assert report["expenses"] == {"count": 0, "total_amount": 0, "by_category": [], "expenses": []}
+    assert report["expenses"] == {"count": 0, "total_amount": 0, "by_category": [], "by_employee": [], "expenses": []}
     assert report["sales"]["count"] == 0 and report["purchases"]["invoices"] == [] and report["items"] == []
     assert report["sales"]["invoices"] == [] and report["sales"]["by_date"] == [] and report["purchases"]["by_date"] == []
 

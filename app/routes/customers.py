@@ -1,10 +1,13 @@
 import re
+from decimal import Decimal
 
 from flask import Blueprint, abort
 from psycopg2.errors import ForeignKeyViolation
 
 from app.db import CUSTOMER_PAYMENT_MODES, db_cursor
-from app.utils import gstin_field, id_field, json_body, optional_string_field, serialize, string_field
+from app.stock import PRICE_MAX
+from app.utils import (bool_field, decimal_field, gstin_field, id_field, json_body, optional_string_field, serialize,
+                       string_field)
 
 customers_bp = Blueprint("customers", __name__)
 
@@ -13,13 +16,25 @@ EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 def _select(source="customers"):
     return f"""
-        SELECT c.id, c.name, c.phone, c.email, c.gstin, c.address, c.last_updated, c.last_updated_by,
-               u.username AS last_updated_by_username
+        SELECT c.id, c.name, c.phone, c.email, c.gstin, c.address, c.has_deposit, c.deposit_amount,
+               c.last_updated, c.last_updated_by, u.username AS last_updated_by_username
         FROM {source} c JOIN users u ON u.id = c.last_updated_by
     """
 
 
-def _validate():
+def _deposit(data, is_update):
+    has_deposit = bool_field(data, "has_deposit", default=None if is_update else False)
+    if not has_deposit:
+        if data.get("deposit_amount") not in (None, 0):
+            abort(400, "'deposit_amount' must be 0 or omitted when 'has_deposit' is false")
+        return False, Decimal(0)
+    amount = decimal_field(data, "deposit_amount", PRICE_MAX, 2)
+    if amount == 0:
+        abort(400, "'deposit_amount' must be greater than 0 when 'has_deposit' is true")
+    return True, amount
+
+
+def _validate(is_update=False):
     data = json_body()
     email = optional_string_field(data, "email", 150)
     if email and not EMAIL_PATTERN.match(email):
@@ -30,6 +45,7 @@ def _validate():
         email,
         gstin_field(data),
         optional_string_field(data, "address", 300),
+        *_deposit(data, is_update),
         id_field(data, "last_updated_by"),
     )
 
@@ -54,7 +70,11 @@ def get_customer(customer_id):
 @customers_bp.get("/<int:customer_id>/summary")
 def get_customer_summary(customer_id):
     with db_cursor() as cur:
-        cur.execute("SELECT id AS customer_id, name AS customer_name FROM customers WHERE id = %s", (customer_id,))
+        cur.execute(
+            """SELECT id AS customer_id, name AS customer_name, has_deposit, deposit_amount
+               FROM customers WHERE id = %s""",
+            (customer_id,),
+        )
         customer = cur.fetchone()
         if not customer:
             abort(404, "Customer not found")
@@ -82,7 +102,7 @@ def get_customer_summary(customer_id):
         paid_by_mode = {r["payment_mode"]: float(r["amount"]) for r in cur.fetchall()}
     counts = ("full_box_count", "empty_box_count", "total_box_count", "pending_empty_count")
     return {
-        **customer,
+        **serialize(customer),
         **serialize(amounts),
         "cylinders": {k: sum(item[k] for item in items) for k in counts},
         "items": items,
@@ -96,13 +116,33 @@ def create_customer():
     with db_cursor() as cur:
         cur.execute(
             f"""WITH ins AS (
-                    INSERT INTO customers (name, phone, email, gstin, address, last_updated_by)
-                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING *
+                    INSERT INTO customers (name, phone, email, gstin, address, has_deposit, deposit_amount, last_updated_by)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *
                 ) {_select("ins")}""",
             values,
         )
         row = cur.fetchone()
     return serialize(row), 201
+
+
+@customers_bp.put("/<int:customer_id>")
+def update_customer(customer_id):
+    values = _validate(is_update=True)
+    with db_cursor() as cur:
+        cur.execute(
+            f"""WITH upd AS (
+                    UPDATE customers
+                    SET name = %s, phone = %s, email = %s, gstin = %s, address = %s,
+                        has_deposit = %s, deposit_amount = %s, last_updated_by = %s,
+                        last_updated = CURRENT_TIMESTAMP
+                    WHERE id = %s RETURNING *
+                ) {_select("upd")}""",
+            (*values, customer_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        abort(404, "Customer not found")
+    return serialize(row)
 
 
 @customers_bp.delete("/<int:customer_id>")

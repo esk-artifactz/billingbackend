@@ -13,6 +13,8 @@ from .routes.customer_balances import customer_balances_bp
 from .routes.customer_payments import customer_payments_bp
 from .routes.customer_transactions import customer_transactions_bp
 from .routes.customers import customers_bp
+from .routes.employees import employees_bp
+from .routes.expense_categories import expense_categories_bp
 from .routes.expenses import expenses_bp
 from .routes.items import items_bp
 from .routes.purchases import purchases_bp
@@ -51,6 +53,8 @@ def create_app(config=None):
     app.register_blueprint(reports_bp, url_prefix="/api/reports")
     app.register_blueprint(sales_returns_bp, url_prefix="/api/sales-returns")
     app.register_blueprint(expenses_bp, url_prefix="/api/expenses")
+    app.register_blueprint(expense_categories_bp, url_prefix="/api/expense-categories")
+    app.register_blueprint(employees_bp, url_prefix="/api/employees")
 
     @app.get("/health")
     def health():
