@@ -19,14 +19,15 @@ LINE_TOTALS = """
 """
 
 SALES_BY_MODE = f"""
-    SELECT b.payment_mode, COUNT(*) AS count, SUM(b.subtotal) AS subtotal, SUM(b.gst_amount) AS gst_amount
+    SELECT b.payment_mode, COUNT(*) AS count, SUM(b.subtotal) AS subtotal, SUM(b.gst_amount) AS gst_amount,
+           SUM(b.round_off) AS round_off
     FROM (
-        SELECT s.id, s.payment_mode,
+        SELECT s.id, s.payment_mode, s.round_off,
                ROUND(SUM(l.quantity * l.unit_price), 2) AS subtotal,
                ROUND(SUM(l.quantity * l.unit_price * l.gst / 100), 2) AS gst_amount
         FROM sales s JOIN sale_items l ON l.sale_id = s.id
         WHERE {SALE_IN_RANGE}
-        GROUP BY s.id, s.payment_mode
+        GROUP BY s.id, s.payment_mode, s.round_off
     ) b
     GROUP BY b.payment_mode
 """
@@ -57,17 +58,22 @@ ITEMS = f"""
 """
 
 
-def _totals(rows):
+def _totals(rows, with_round_off=False):
+    rows = list(rows)
     subtotal = sum((r["subtotal"] for r in rows), Decimal(0))
     gst_amount = sum((r["gst_amount"] for r in rows), Decimal(0))
-    return {"subtotal": subtotal, "gst_amount": gst_amount, "total_amount": subtotal + gst_amount}
+    if not with_round_off:
+        return {"subtotal": subtotal, "gst_amount": gst_amount, "total_amount": subtotal + gst_amount}
+    round_off = sum((r["round_off"] for r in rows), Decimal(0))
+    return {"subtotal": subtotal, "gst_amount": gst_amount, "round_off": round_off,
+            "total_amount": subtotal + gst_amount + round_off}
 
 
-def _by_date(rows, date_of):
+def _by_date(rows, date_of, with_round_off=False):
     days = {}
     for row in rows:
         days.setdefault(date_of(row), []).append(row)
-    return [{"date": day.isoformat(), "count": len(day_rows), **serialize(_totals(day_rows))}
+    return [{"date": day.isoformat(), "count": len(day_rows), **serialize(_totals(day_rows, with_round_off))}
             for day, day_rows in sorted(days.items())]
 
 
@@ -86,7 +92,7 @@ def sales_report():
         items = [serialize(r) for r in cur.fetchall()]
         expenses = expense_summary(cur, from_date, to_date)
 
-    sales = _totals(modes.values())
+    sales = _totals(modes.values(), with_round_off=True)
     purchases = _totals(invoices)
     return {
         "from_date": from_date.isoformat(),
@@ -102,11 +108,11 @@ def sales_report():
             "count": sum(r["count"] for r in modes.values()),
             **serialize(sales),
             "by_payment_mode": {
-                mode: {"count": row["count"], "total_amount": float(row["subtotal"] + row["gst_amount"])}
+                mode: {"count": row["count"], "total_amount": float(row["subtotal"] + row["gst_amount"] + row["round_off"])}
                 if (row := modes.get(mode)) else {"count": 0, "total_amount": 0.0}
                 for mode in PAYMENT_MODES
             },
-            "by_date": _by_date(sale_rows, lambda r: r["sale_time"].astimezone(IST).date()),
+            "by_date": _by_date(sale_rows, lambda r: r["sale_time"].astimezone(IST).date(), with_round_off=True),
             "invoices": [serialize(r) for r in sale_rows],
         },
         "purchases": {

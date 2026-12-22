@@ -10,7 +10,7 @@ from app.utils import id_field, json_body, optional_string_field, serialize
 sales_returns_bp = Blueprint("sales_returns", __name__)
 
 SELECT_RETURN = f"""
-    SELECT r.id, r.sale_id, s.customer_id, c.name AS customer_name, r.refund_mode, r.reason, r.return_time,
+    SELECT r.id, r.sale_id, s.invoice_number AS sale_invoice_number, s.customer_id, c.name AS customer_name, r.refund_mode, r.reason, r.return_time,
            t.subtotal, t.gst_amount, t.subtotal + t.gst_amount AS total_amount, t.items,
            r.created_by, u.username AS created_by_username
     FROM sales_returns r

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from flask import Blueprint, abort
 
 from app.db import BUSINESS_TIMEZONE, PAYMENT_MODES, db_cursor
@@ -11,8 +13,8 @@ SALE_IN_RANGE = """s.sale_time >= %(from)s::timestamp AT TIME ZONE %(tz)s
     AND s.sale_time < (%(to)s + 1)::timestamp AT TIME ZONE %(tz)s"""
 
 SELECT_SALE = f"""
-    SELECT s.id, s.customer_id, c.name AS customer_name, s.payment_mode, s.sale_time,
-           t.subtotal, t.gst_amount, t.subtotal + t.gst_amount AS total_amount, t.items,
+    SELECT s.id, s.invoice_number, s.customer_id, c.name AS customer_name, s.payment_mode, s.sale_time,
+           t.subtotal, t.gst_amount, s.round_off, t.subtotal + t.gst_amount + s.round_off AS total_amount, t.items,
            s.created_by, u.username AS created_by_username
     FROM sales s
     LEFT JOIN customers c ON c.id = s.customer_id
@@ -29,7 +31,30 @@ def _validate():
         abort(400, f"'payment_mode' must be one of: {', '.join(PAYMENT_MODES)}")
     if payment_mode == "Credit" and customer_id is None:
         abort(400, "'customer_id' is required for Credit sales")
-    return (customer_id, payment_mode, id_field(data, "created_by")), line_items(data, price_required=False)
+    header = (customer_id, payment_mode, _round_off(data), id_field(data, "created_by"))
+    return header, line_items(data, price_required=False)
+
+
+def _round_off(data):
+    value = data.get("round_off", 0)
+    if value is None:
+        return Decimal(0)
+    number = Decimal(str(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if number is None or not number.is_finite() or abs(number) >= 1 or number.as_tuple().exponent < -2:
+        abort(400, "'round_off' must be a number between -0.99 and 0.99 with at most 2 decimals")
+    return number
+
+
+def _next_invoice_number(cur):
+    cur.execute(
+        """INSERT INTO sale_invoice_sequences (invoice_date, last_serial)
+           VALUES ((CURRENT_TIMESTAMP AT TIME ZONE %s)::date, 1)
+           ON CONFLICT (invoice_date) DO UPDATE SET last_serial = sale_invoice_sequences.last_serial + 1
+           RETURNING invoice_date, last_serial""",
+        (BUSINESS_TIMEZONE,),
+    )
+    row = cur.fetchone()
+    return f"INV/{row['invoice_date']:%Y%m%d}/{row['last_serial']:04d}"
 
 
 def _fetch(cur, sale_id):
@@ -45,7 +70,8 @@ def list_sales():
         cur.execute(f"{SELECT_SALE} WHERE {SALE_IN_RANGE} ORDER BY s.sale_time, s.id", params)
         sales = [serialize(r) for r in cur.fetchall()]
         cur.execute(
-            f"""SELECT COALESCE(ROUND(SUM(l.quantity * l.unit_price * (1 + l.gst / 100)), 2), 0) AS total_amount
+            f"""SELECT COALESCE(ROUND(SUM(l.quantity * l.unit_price * (1 + l.gst / 100)), 2), 0)
+                       + (SELECT COALESCE(SUM(s.round_off), 0) FROM sales s WHERE {SALE_IN_RANGE}) AS total_amount
                 FROM sales s JOIN sale_items l ON l.sale_id = s.id
                 WHERE {SALE_IN_RANGE}""",
             params,
@@ -74,7 +100,9 @@ def create_sale():
     header, lines = _validate()
     with db_cursor() as cur:
         cur.execute(
-            "INSERT INTO sales (customer_id, payment_mode, created_by) VALUES (%s, %s, %s) RETURNING id", header
+            """INSERT INTO sales (invoice_number, customer_id, payment_mode, round_off, created_by)
+               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+            (_next_invoice_number(cur), *header),
         )
         sale_id = cur.fetchone()["id"]
         items = lock_items(cur, [line[0] for line in lines])
@@ -86,7 +114,7 @@ def create_sale():
         if above_mrp:
             abort(400, f"'unit_price' cannot exceed MRP for: {', '.join(above_mrp)}")
         insert_lines(cur, "sale_items", "sale_id", sale_id, lines)
-        adjust_stock(cur, items, {i: -q for i, q, _, _ in lines}, header[2])
+        adjust_stock(cur, items, {i: -q for i, q, _, _ in lines}, header[3])
         row = _fetch(cur, sale_id)
         add_sale(cur, sale_id, row["total_amount"])
     return serialize(row), 201

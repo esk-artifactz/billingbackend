@@ -26,16 +26,17 @@ def _purchase(client, refs, invoice, purchase_date, lines):
     return client.post("/api/purchases", json=body).json
 
 
-def _sell(client, refs, lines, payment_mode, customer=False):
+def _sell(client, refs, lines, payment_mode, customer=False, **extra):
     body = {"created_by": refs["user"], "payment_mode": payment_mode, "items": lines,
-            **({"customer_id": refs["customer"]} if customer else {})}
+            **({"customer_id": refs["customer"]} if customer else {}), **extra}
     return client.post("/api/sales", json=body).json
 
 
 def test_sales_and_purchase_report(client, refs):
     cash = _sell(client, refs, [{"item_id": refs["tea"], "quantity": 2}], "Cash")
     today = cash["sale_time"][:10]
-    credit = _sell(client, refs, [{"item_id": refs["tea"], "quantity": 1}, {"item_id": refs["sugar"], "quantity": 3}], "Credit", customer=True)
+    credit = _sell(client, refs, [{"item_id": refs["tea"], "quantity": 1}, {"item_id": refs["sugar"], "quantity": 3}], "Credit", customer=True, round_off=0.1)
+    assert (credit["round_off"], credit["total_amount"]) == (0.1, 397)
     invoice = _purchase(client, refs, "INV-1", today, [{"item_id": refs["tea"], "quantity": 10, "unit_price": 50},
                                                         {"item_id": refs["sugar"], "quantity": 5, "unit_price": 40}])
     _purchase(client, refs, "INV-OLD", "2026-01-01", [{"item_id": refs["tea"], "quantity": 1, "unit_price": 1}])
@@ -47,8 +48,8 @@ def test_sales_and_purchase_report(client, refs):
     assert res.status_code == 200
     report = res.json
     assert (report["from_date"], report["to_date"]) == (today, today)
-    assert report["summary"] == {"sales_total": 585.9, "purchase_total": 749, "difference": -163.1,
-                                 "expense_total": 160.5, "net_amount": -323.6}
+    assert report["summary"] == {"sales_total": 586, "purchase_total": 749, "difference": -163,
+                                 "expense_total": 160.5, "net_amount": -323.5}
     assert report["expenses"] == {
         "count": 2, "total_amount": 160.5,
         "by_category": [{"category": "Fuel", "count": 1, "total_amount": 100}, {"category": "Tea/Coffee", "count": 1, "total_amount": 60.5}],
@@ -56,12 +57,12 @@ def test_sales_and_purchase_report(client, refs):
     }
 
     sales = report["sales"]
-    assert (sales["count"], sales["subtotal"], sales["gst_amount"], sales["total_amount"]) == (2, 540, 45.9, 585.9)
+    assert (sales["count"], sales["subtotal"], sales["gst_amount"], sales["round_off"], sales["total_amount"]) == (2, 540, 45.9, 0.1, 586)
     assert sales["by_payment_mode"] == {
         "Cash": {"count": 1, "total_amount": 189}, "Card": {"count": 0, "total_amount": 0},
-        "UPI": {"count": 0, "total_amount": 0}, "Credit": {"count": 1, "total_amount": 396.9},
+        "UPI": {"count": 0, "total_amount": 0}, "Credit": {"count": 1, "total_amount": 397},
     }
-    assert sales["by_date"] == [{"date": today, "count": 2, "subtotal": 540, "gst_amount": 45.9, "total_amount": 585.9}]
+    assert sales["by_date"] == [{"date": today, "count": 2, "subtotal": 540, "gst_amount": 45.9, "round_off": 0.1, "total_amount": 586}]
     assert sales["invoices"] == [cash, credit]
 
     purchases = report["purchases"]

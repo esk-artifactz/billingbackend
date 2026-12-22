@@ -62,5 +62,5 @@ def db(test_schema, monkeypatch):
     yield
     conn = test_schema()
     with conn, conn.cursor() as cur:
-        cur.execute("TRUNCATE expenses, customer_payments, sales_return_items, sales_returns, customer_balances, customer_transactions, sale_items, sales, customers, purchase_items, purchases, suppliers, items, user_roles, configuration, roles, users RESTART IDENTITY CASCADE")
+        cur.execute("TRUNCATE sale_invoice_sequences, expenses, customer_payments, sales_return_items, sales_returns, customer_balances, customer_transactions, sale_items, sales, customers, purchase_items, purchases, suppliers, items, user_roles, configuration, roles, users RESTART IDENTITY CASCADE")
     conn.close()

@@ -63,6 +63,70 @@ def test_walk_in_sale_defaults_to_cash(client, refs):
     assert res.status_code == 201
     assert res.json["customer_id"] is None and res.json["customer_name"] is None
     assert res.json["payment_mode"] == "Cash"
+    assert (res.json["round_off"], res.json["total_amount"]) == (0, 94.5)
+
+
+def test_invoice_numbers_are_daily_serials(client, refs):
+    def sell():
+        return client.post(URL, json={"created_by": refs["user"], "items": [{"item_id": refs["tea"], "quantity": 1}]}).json
+
+    first, second = sell(), sell()
+    day = first["sale_time"][:10].replace("-", "")
+    assert (first["invoice_number"], second["invoice_number"]) == (f"INV/{day}/0001", f"INV/{day}/0002")
+    assert client.get(f"{URL}/{first['id']}").json["invoice_number"] == f"INV/{day}/0001"
+
+    assert client.delete(f"{URL}/{second['id']}").status_code == 204
+    assert sell()["invoice_number"] == f"INV/{day}/0003"
+
+    res = client.post(URL, json={"created_by": refs["user"], "items": [{"item_id": refs["tea"], "quantity": 999}]})
+    assert res.status_code == 409
+    assert sell()["invoice_number"] == f"INV/{day}/0004"
+
+
+def test_migrates_invoice_numbers_for_existing_sales(client, refs, test_schema):
+    from app.db import init_db
+
+    conn = test_schema()
+    with conn, conn.cursor() as cur:
+        cur.execute("ALTER TABLE sales DROP COLUMN invoice_number")
+        cur.execute("TRUNCATE sale_invoice_sequences")
+        cur.execute(
+            """INSERT INTO sales (payment_mode, sale_time, created_by) VALUES
+                   ('Cash', '2026-12-01 18:00+00', %(u)s), ('Cash', '2026-12-01 10:00+00', %(u)s),
+                   ('Cash', '2026-12-01 19:00+00', %(u)s)""",
+            {"u": refs["user"]},
+        )
+    init_db()
+    init_db()
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT sale_time AT TIME ZONE 'UTC', invoice_number FROM sales ORDER BY sale_time")
+        assert [r[1] for r in cur.fetchall()] == ["INV/20261201/0001", "INV/20261201/0002", "INV/20261202/0001"]
+        cur.execute("SELECT invoice_date::text, last_serial FROM sale_invoice_sequences ORDER BY invoice_date")
+        assert cur.fetchall() == [("2026-12-01", 2), ("2026-12-02", 1)]
+        cur.execute("""SELECT is_nullable FROM information_schema.columns
+                       WHERE table_schema = current_schema() AND table_name = 'sales' AND column_name = 'invoice_number'""")
+        assert cur.fetchone() == ("NO",)
+    conn.close()
+
+
+def test_round_off_is_part_of_total(client, refs):
+    body = {"customer_id": refs["customer"], "payment_mode": "UPI", "created_by": refs["user"], "round_off": -0.15,
+            "items": [{"item_id": refs["tea"], "quantity": 2},
+                      {"item_id": refs["sugar"], "quantity": 1.5, "unit_price": 95, "gst": 18}]}
+    sale = client.post(URL, json=body).json
+    assert (sale["subtotal"], sale["gst_amount"], sale["round_off"], sale["total_amount"]) == (322.5, 34.65, -0.15, 357)
+    assert client.get(f"{URL}/{sale['id']}").json == sale
+
+    listed = client.get(URL).json
+    assert (listed["count"], listed["total_amount"]) == (1, 357)
+
+    balance = client.get("/api/customer-balances").json[0]
+    assert (balance["total_amount"], balance["paid_amount"], balance["balance_amount"]) == (357, 357, 0)
+    assert [p["amount"] for p in client.get("/api/customer-payments").json] == [357]
+
+    assert client.delete(f"{URL}/{sale['id']}").status_code == 204
+    balance = client.get("/api/customer-balances").json[0]
+    assert (balance["total_amount"], balance["paid_amount"]) == (0, 0)
 
 
 def test_credit_sale(client, refs):
@@ -123,6 +187,11 @@ VALID = {"created_by": 1, "items": [LINE]}
         {"items": [LINE]},
         {**VALID, "customer_id": "x"},
         {**VALID, "payment_mode": "Cheque"},
+        {**VALID, "round_off": 1},
+        {**VALID, "round_off": -1.5},
+        {**VALID, "round_off": 0.005},
+        {**VALID, "round_off": "0.10"},
+        {**VALID, "round_off": True},
         {**VALID, "payment_mode": "Credit"},
         {**VALID, "payment_mode": "Credit", "customer_id": None},
         {**VALID, "items": []},

@@ -117,7 +117,7 @@ def apply_sale_return(cur, sale_id, return_id, amount, refund_mode, user_id):
         """INSERT INTO customer_payments
                (customer_id, payment_date, amount, payment_mode, sales_return_id, notes, created_by)
            SELECT s.customer_id, (CURRENT_TIMESTAMP AT TIME ZONE %(tz)s)::date, 0 - %(amount)s, %(refund_mode)s,
-                  %(return_id)s, 'Refund for sale #' || s.id, %(user_id)s
+                  %(return_id)s, 'Refund for ' || s.invoice_number, %(user_id)s
            FROM sales s
            WHERE s.id = %(sale_id)s AND s.customer_id IS NOT NULL AND %(refund_mode)s <> 'Adjust' AND %(amount)s > 0""",
         params,
